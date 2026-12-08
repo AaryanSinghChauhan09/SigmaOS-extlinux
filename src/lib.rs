@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-extlinux — extlinux/syslinux boot config parser.
 //!
 //! Parses extlinux.conf (menu.c32/syslinux style) and extlinux
