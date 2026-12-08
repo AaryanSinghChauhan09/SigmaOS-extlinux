@@ -1,246 +1,213 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-extlinux: extlinux component model.
+//! SigmaOS-extlinux — extlinux/syslinux boot config parser.
 //!
-//! Real implementation: extlinux_items, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses extlinux.conf (menu.c32/syslinux style) and extlinux
+//! per-entry .conf files: LABEL/APPEND/INITRD/KERNEL/MENU LABEL,
+//! timeout, default entry, and kernel cmdline validation.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExtlinuxItem {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone)]
+pub struct BootEntry {
+    pub label: String,
+    pub menu_label: String,
+    pub kernel: Option<String>,            // KERNEL / LINUX path
+    pub append: String,                    // APPEND cmdline
+    pub initrd: Vec<String>,               // INITRD paths
+    pub options: BTreeMap<String, String>, // MENU HIDDEN, LINUX, INITRD legacy
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+#[derive(Debug, Clone)]
+pub struct ExtlinuxConfig {
+    pub entries: Vec<BootEntry>,
+    pub default_label: Option<String>,
+    pub timeout_cs: Option<u32>, // TIMEOUT in centiseconds
+    pub prompt: Option<bool>,
+    pub serial: Option<String>,
 }
 
-#[derive(Debug)]
-pub enum ExtlinuxError {
-    EmptyExtlinuxItemName,
-    DuplicateExtlinuxItem(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for ExtlinuxError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyExtlinuxItemName => write!(f, "extlinux_item name must not be empty"),
-            Self::DuplicateExtlinuxItem(id) => write!(f, "duplicate extlinux_item {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+/// Parse extlinux.conf content.
+pub fn parse(text: &str) -> ExtlinuxConfig {
+    let mut cfg = ExtlinuxConfig {
+        entries: Vec::new(),
+        default_label: None,
+        timeout_cs: None,
+        prompt: None,
+        serial: None,
+    };
+    let mut cur: Option<BootEntry> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
         }
-    }
-}
-
-impl std::error::Error for ExtlinuxError {}
-
-pub struct Extlinux {
-    pub name: String,
-    extlinux_items: BTreeMap<String, ExtlinuxItem>,
-    events: BTreeMap<String, Event>,
-}
-
-impl Extlinux {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            extlinux_items: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_extlinux_item(&mut self, item: ExtlinuxItem) -> Result<(), ExtlinuxError> {
-        if item.name.trim().is_empty() {
-            return Err(ExtlinuxError::EmptyExtlinuxItemName);
-        }
-        let id = item.id.clone();
-        if self.extlinux_items.contains_key(&id) {
-            return Err(ExtlinuxError::DuplicateExtlinuxItem(id.clone()));
-        }
-        self.extlinux_items.insert(id, item);
-        Ok(())
-    }
-
-    pub fn extlinux_item_count(&self) -> usize {
-        self.extlinux_items.len()
-    }
-
-    pub fn get_extlinux_item(&self, id: &str) -> Option<&ExtlinuxItem> {
-        self.extlinux_items.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ExtlinuxError> {
-        if event.subject.trim().is_empty() {
-            return Err(ExtlinuxError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn extlinux_items(&self) -> impl Iterator<Item = &ExtlinuxItem> {
-        self.extlinux_items.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.extlinux_items.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ExtlinuxError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ExtlinuxError::Io(e)),
+        // case-insensitive keys; preserve original value case
+        let upper = line.to_uppercase();
+        let value_after = |prefix: &str| -> Option<String> {
+            upper
+                .strip_prefix(prefix)
+                .map(|_| line[prefix.len()..].trim().to_string())
         };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ExtlinuxError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_extlinux_item(ExtlinuxItem {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+        if let Some(label) = value_after("LABEL ") {
+            if let Some(e) = cur.take() {
+                cfg.entries.push(e);
+            }
+            cur = Some(BootEntry {
+                label,
+                menu_label: String::new(),
+                kernel: None,
+                append: String::new(),
+                initrd: Vec::new(),
+                options: BTreeMap::new(),
+            });
+            continue;
+        }
+        let Some(e) = cur.as_mut() else { continue };
+        if let Some(v) = value_after("MENU LABEL ") {
+            e.menu_label = v;
+        } else if let Some(v) = value_after("APPEND ") {
+            e.append = v;
+        } else if let Some(v) = value_after("INITRD ") {
+            e.initrd = v.split_whitespace().map(str::to_string).collect();
+        } else if let Some(v) = value_after("KERNEL ") {
+            e.kernel = Some(v);
+        } else if let Some(v) = value_after("LINUX ") {
+            e.kernel = Some(v);
+        } else {
+            // generic KEY VALUE → options
+            if let Some((k, v)) = line.split_once(char::is_whitespace) {
+                e.options.insert(k.to_uppercase(), v.trim().to_string());
             }
         }
-        Ok(store)
     }
+    if let Some(e) = cur.take() {
+        cfg.entries.push(e);
+    }
+    cfg
+}
+
+/// Parse global directives (TIMEOUT, DEFAULT, PROMPT, SERIAL) from header lines
+/// before first LABEL.
+pub fn parse_globals(text: &str) -> (Option<String>, Option<u32>, Option<bool>) {
+    let mut default = None;
+    let mut timeout = None;
+    let mut prompt = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        let upper = line.to_uppercase();
+        if upper.starts_with("LABEL ") {
+            break;
+        }
+        let val = |prefix: &str| -> Option<String> {
+            upper
+                .strip_prefix(prefix)
+                .map(|_| line[prefix.len()..].trim().to_string())
+        };
+        if let Some(v) = val("DEFAULT ") {
+            default = Some(v);
+        } else if let Some(v) = val("TIMEOUT ") {
+            // TIMEOUT is in 1/10 s (deciseconds)
+            timeout = v.parse::<u32>().ok().map(|d| d * 100); // → centisecs
+        } else if let Some(v) = val("PROMPT ") {
+            prompt = Some(v == "1" || v.eq_ignore_ascii_case("on"));
+        }
+    }
+    (default, timeout, prompt)
+}
+
+/// Full parse: globals + entries.
+pub fn parse_full(text: &str) -> (ExtlinuxConfig, Option<String>, Option<u32>, Option<bool>) {
+    let (default, timeout, prompt) = parse_globals(text);
+    let mut cfg = parse(text);
+    cfg.default_label = default.clone();
+    cfg.timeout_cs = timeout;
+    cfg.prompt = prompt;
+    (cfg, default, timeout, prompt)
+}
+
+/// Entry display name (MENU LABEL or LABEL).
+pub fn display_name(e: &BootEntry) -> &str {
+    if e.menu_label.is_empty() {
+        &e.label
+    } else {
+        &e.menu_label
+    }
+}
+
+/// Validate an APPEND cmdline: warn on suspicious params.
+pub fn validate_append(append: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tok in append.split_whitespace() {
+        if tok == "init=/bin/false" || tok == "init=/bin/true" {
+            out.push(format!("{tok}: init override suspicious"));
+        }
+        if tok.starts_with("root=") && !tok.contains('/') {
+            out.push(format!("{tok}: bare root= without device path?"));
+        }
+    }
+    if !append.contains("root=") {
+        out.push("no root= parameter — kernel may not find rootfs".into());
+    }
+    out
+}
+
+/// Find entry by label.
+pub fn find<'a>(cfg: &'a ExtlinuxConfig, label: &str) -> Option<&'a BootEntry> {
+    cfg.entries
+        .iter()
+        .find(|e| e.label == label || e.menu_label == label)
+}
+
+/// Default entry resolution.
+pub fn default_entry(cfg: &ExtlinuxConfig) -> Option<&BootEntry> {
+    if let Some(dl) = &cfg.default_label {
+        if let Some(e) = find(cfg, dl) {
+            return Some(e);
+        }
+    }
+    cfg.entries.first()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_extlinux_item(id: &str, name: &str) -> ExtlinuxItem {
-        ExtlinuxItem {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_entries() {
+        let t = r#"DEFAULT linux
+TIMEOUT 50
+PROMPT 1
+
+LABEL linux
+  MENU LABEL Linux 6.1
+  KERNEL /boot/vmlinuz
+  APPEND root=/dev/sda1 ro quiet
+  INITRD /boot/initrd.img
+
+LABEL recovery
+  MENU LABEL Recovery
+  APPEND root=/dev/sda1 single
+"#;
+        let (cfg, default, timeout, prompt) = parse_full(t);
+        assert_eq!(default.as_deref(), Some("linux"));
+        assert_eq!(timeout, Some(5000)); // 50 ds = 5000 cs
+        assert_eq!(prompt, Some(true));
+        assert_eq!(cfg.entries.len(), 2);
+        assert_eq!(cfg.entries[0].kernel.as_deref(), Some("/boot/vmlinuz"));
+        assert_eq!(cfg.entries[0].initrd, vec!["/boot/initrd.img"]);
+        assert_eq!(display_name(&cfg.entries[0]), "Linux 6.1");
     }
 
     #[test]
-    fn test_create() {
-        let m = Extlinux::new("Extlinux");
-        assert_eq!(m.name, "Extlinux");
-        assert_eq!(m.extlinux_item_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn append_validation() {
+        let v = validate_append("root=/dev/sda1 ro quiet");
+        assert!(v.is_empty());
+        let v2 = validate_append("ro quiet");
+        assert!(v2.iter().any(|x| x.contains("no root=")));
     }
 
     #[test]
-    fn test_add_extlinux_item() {
-        let mut m = Extlinux::new("Extlinux");
-        m.add_extlinux_item(sample_extlinux_item("a1", "Alpha"))
-            .unwrap();
-        assert_eq!(m.extlinux_item_count(), 1);
-        assert!(m.get_extlinux_item("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = Extlinux::new("Extlinux");
-        assert!(m
-            .add_extlinux_item(sample_extlinux_item("x", "   "))
-            .is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = Extlinux::new("Extlinux");
-        m.add_extlinux_item(sample_extlinux_item("x", "One"))
-            .unwrap();
-        assert!(m
-            .add_extlinux_item(sample_extlinux_item("x", "Two"))
-            .is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = Extlinux::new("Extlinux");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn default_fallback() {
+        let cfg = parse("LABEL a\nAPPEND x\n");
+        assert_eq!(default_entry(&cfg).unwrap().label, "a");
     }
 }
