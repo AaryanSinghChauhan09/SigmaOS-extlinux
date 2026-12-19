@@ -1,6 +1,6 @@
 ---
 name: sigmaos-extlinux-maintenance
-description: Maintain SigmaOS-extlinux (system): extlinux component
+description: "Maintain SigmaOS-extlinux (system): extlinux component"
 ---
 
 # SigmaOS-extlinux Maintenance & Parity Skill
