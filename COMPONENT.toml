@@ -7,7 +7,7 @@ description = "extlinux/syslinux boot config parser"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-extlinux"]
 depends_on = []
 
 [maturity]
