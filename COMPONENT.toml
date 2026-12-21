@@ -3,7 +3,7 @@ name = "SigmaOS-extlinux"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "extlinux component"
+description = "extlinux/syslinux boot config parser"
 upstream = []
 
 [contract]
