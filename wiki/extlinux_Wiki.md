@@ -4,7 +4,7 @@ extlinux component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-extlinux`
 - **Maturity:** Implemented
 - **Language:** rust
 
