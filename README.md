@@ -1,6 +1,6 @@
 # SigmaOS-extlinux
 
-- **Description:** extlinux component
+- **Description:** extlinux/syslinux boot config parser
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~291 non-empty LOC
 - **Tests:** `tests/` present
