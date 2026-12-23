@@ -3,6 +3,7 @@ name = "SigmaOS-extlinux"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/AaryanSinghChauhan09/SigmaOS-extlinux"
 description = "extlinux/syslinux boot config parser"
 
 [lib]
